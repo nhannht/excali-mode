@@ -70,6 +70,26 @@
                            (list "excali-vlc" nil "/usr/bin/vlc" "--start-time=135" file)))))
       (delete-file file))))
 
+(ert-deftest excali-board-open-attachment-launches-vlc-without-timestamp ()
+  (let* ((file (make-temp-file "excali-vid-" nil ".mp4"))
+         (called nil))
+    (unwind-protect
+        (with-temp-buffer
+          (let ((card (excali--make-element
+                       "rectangle" 0.0 0.0 '(width . 200.0) '(height . 100.0)
+                       (cons 'customData
+                             `((excaliBoardAttachment . ((file . ,file))))))))
+            (setq-local excali--elements (list card)
+                        excali--selection (list card))
+            (cl-letf (((symbol-function 'executable-find)
+                       (lambda (cmd) (when (equal cmd "vlc") "/usr/bin/vlc")))
+                      ((symbol-function 'start-process)
+                       (lambda (&rest args) (setq called args) nil)))
+              (excali-board-open-attachment))
+            (should (equal called
+                           (list "excali-vlc" nil "/usr/bin/vlc" file)))))
+      (delete-file file))))
+
 (ert-deftest excali-board-text-snippet-preview ()
   (let ((file (make-temp-file "excali-snip-" nil ".el")))
     (unwind-protect

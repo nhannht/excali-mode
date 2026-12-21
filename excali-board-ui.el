@@ -666,16 +666,19 @@ Shows at most MAX-LINES (default 5) truncated to MAX-COLS (default 40)."
                  (stringp file) (file-name-absolute-p file)
                  (not (file-remote-p file)) (file-regular-p file))
       (user-error "Select one available local attachment"))
-    (if (and (integerp time) (excali-board--media-playable-p file))
+    (if (excali-board--media-playable-p file)
         (let ((vlc (executable-find "vlc")))
           (unless vlc
             (user-error "VLC executable not found on PATH"))
-          (start-process "excali-vlc" nil vlc
-                         (format "--start-time=%d" (max 0 time))
-                         file)
-          (message "Opening %s at %s in VLC"
-                   (file-name-nondirectory file)
-                   (excali-board--format-timestamp time)))
+          (let ((args (if (and (integerp time) (> time 0))
+                          (list (format "--start-time=%d" time) file)
+                        (list file))))
+            (apply #'start-process "excali-vlc" nil vlc args))
+          (if (and (integerp time) (> time 0))
+              (message "Opening %s at %s in VLC"
+                       (file-name-nondirectory file)
+                       (excali-board--format-timestamp time))
+            (message "Opening %s in VLC" (file-name-nondirectory file))))
       (let ((enable-local-eval nil) (enable-local-variables :safe))
         (find-file-other-window file)
         (cond
