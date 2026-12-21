@@ -26,8 +26,10 @@
 (require 'excali-history)
 
 (declare-function excali-convert-type "excali-actions")
+(declare-function excali-convert-type-backward "excali-actions")
 (declare-function excali--edit-container-text "excali-edit")
 (declare-function excali--bound-text-of "excali-text")
+(declare-function excali--set-text "excali-text")
 (declare-function excali--remove-bound-element "excali-binding")
 
 (defconst excali-mindmap--directions '(right down left up)
@@ -317,6 +319,92 @@ Unless NO-EDIT is non-nil, open text editing on the new node."
         (excali--elbow-route-fresh arrow))
       (excali--commit)
       (excali--render))))
+
+(defun excali-mindmap--folded-count (node)
+  "Return folded descendant count on NODE, or nil if expanded."
+  (alist-get 'excaliMindmapFolded (excali--get node 'customData)))
+
+(defun excali-mindmap--set-fold-badge (node count)
+  "Update or strip the `[▸ N]' fold badge on NODE's bound label."
+  (when-let* ((label (excali--bound-text-of node))
+              (raw (or (excali--get label 'originalText)
+                       (excali--get label 'text) ""))
+              (base (replace-regexp-in-string " \\[▸ [0-9]+\\]\\'" "" raw)))
+    (excali--set-text label (if (and (integerp count) (> count 0))
+                                (format "%s [▸ %d]" base count)
+                              base))))
+
+(defun excali-mindmap--collect-descendants (node visited)
+  "Collect (NODES . ARROWS) for all live descendants reachable from NODE."
+  (puthash (excali--get node 'id) t visited)
+  (let (nodes arrows)
+    (pcase-dolist (`(,child . ,arrow) (excali-mindmap--outgoing node))
+      (let ((cid (excali--get child 'id)))
+        (unless (gethash cid visited)
+          (push arrow arrows)
+          (push child nodes)
+          (when-let* ((label (excali--bound-text-of child)))
+            (push label nodes))
+          (pcase-let ((`(,sub-nodes . ,sub-arrows)
+                       (excali-mindmap--collect-descendants child visited)))
+            (setq nodes (nconc nodes sub-nodes)
+                  arrows (nconc arrows sub-arrows))))))
+    (cons nodes arrows)))
+
+;;;###autoload
+(defun excali-mindmap-toggle-fold ()
+  "Fold or unfold the selected node's descendant subtree."
+  (interactive)
+  (let ((node (excali--flowchart-selected-node)))
+    (unless node
+      (user-error "Select one flowchart node first"))
+    (let ((node-id (excali--get node 'id))
+          (data (copy-tree (excali--get node 'customData) t)))
+      (if (excali-mindmap--folded-count node)
+          ;; Unfold everything directly hidden by this node.
+          (progn
+            (dolist (el excali--elements)
+              (let ((edata (copy-tree (excali--get el 'customData) t)))
+                (when (equal (alist-get 'excaliMindmapFoldedBy edata) node-id)
+                  (setq edata (assq-delete-all 'excaliMindmapFoldedBy edata))
+                  (excali--put el 'customData edata)
+                  (excali--put el 'isDeleted nil)
+                  (excali--touch el))))
+            (setq data (assq-delete-all 'excaliMindmapFolded data))
+            (excali--put node 'customData data)
+            (excali-mindmap--set-fold-badge node nil)
+            (excali--touch node)
+            (excali--commit)
+            (excali--render))
+        ;; Fold all live descendants under this node.
+        (pcase-let* ((`(,nodes . ,arrows)
+                      (excali-mindmap--collect-descendants
+                       node (make-hash-table :test #'equal)))
+                     (node-count (length (seq-filter #'excali--flowchart-node-p nodes))))
+          (when (= node-count 0)
+            (user-error "Selected node has no children to fold"))
+          (dolist (el (append nodes arrows))
+            (let ((edata (copy-tree (excali--get el 'customData) t)))
+              (setf (alist-get 'excaliMindmapFoldedBy edata) node-id)
+              (excali--put el 'customData edata)
+              (excali--put el 'isDeleted t)
+              (excali--touch el)))
+          (setf (alist-get 'excaliMindmapFolded data) node-count)
+          (excali--put node 'customData data)
+          (excali-mindmap--set-fold-badge node node-count)
+          (excali--touch node)
+          (excali--commit)
+          (excali--render))))))
+
+;;;###autoload
+(defun excali-mindmap-backtab-dwim ()
+  "Toggle subtree fold on a branch node, else convert type backward."
+  (interactive)
+  (let ((node (excali--flowchart-selected-node)))
+    (if (and node (or (excali-mindmap--folded-count node)
+                      (excali-mindmap--outgoing node)))
+        (excali-mindmap-toggle-fold)
+      (excali-convert-type-backward))))
 
 (provide 'excali-mindmap)
 ;;; excali-mindmap.el ends here

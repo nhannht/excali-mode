@@ -170,7 +170,7 @@ or deselect."
   "S-<left>" #'excali-nudge-left-large "S-<right>" #'excali-nudge-right-large
   "S-<up>" #'excali-nudge-up-large "S-<down>" #'excali-nudge-down-large
   "H" #'excali-flip-horizontal "V" #'excali-flip-vertical
-  "TAB" #'excali-mindmap-tab-dwim "<backtab>" #'excali-convert-type-backward
+  "TAB" #'excali-mindmap-tab-dwim "<backtab>" #'excali-mindmap-backtab-dwim
   "M-t" #'excali-convert-type "C-<tab>" #'excali-convert-type
   "S-<return>" #'excali-mindmap-add-sibling
   "C-c C-t" #'excali-mindmap-tidy

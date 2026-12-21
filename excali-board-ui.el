@@ -513,6 +513,58 @@ Returns plist (:line N :search S :time T)."
         (list :line (string-to-number raw)))
        (t (list :search raw))))))
 
+(defun excali-board--text-file-p (file)
+  "Return non-nil if local FILE looks like plain UTF-8 text (no NUL bytes)."
+  (and (stringp file)
+       (not (file-remote-p file))
+       (file-regular-p file)
+       (not (excali-board-media-type file))
+       (condition-case nil
+           (with-temp-buffer
+             (insert-file-contents-literally file nil 0 512)
+             (not (memq 0 (append (buffer-string) nil))))
+         (error nil))))
+
+(defun excali-board--read-text-snippet (file &optional start-line max-lines max-cols)
+  "Read a compact text preview from FILE starting at START-LINE.
+Shows at most MAX-LINES (default 5) truncated to MAX-COLS (default 40)."
+  (when (excali-board--text-file-p file)
+    (let* ((start (if (and (integerp start-line) (> start-line 0)) start-line 1))
+           (limit (or max-lines 5))
+           (cols (or max-cols 40))
+           (numbered (and (integerp start-line) (> start-line 0)))
+           lines)
+      (condition-case nil
+          (with-temp-buffer
+            (insert-file-contents file nil 0 32768)
+            (goto-char (point-min))
+            (forward-line (1- start))
+            (dotimes (i limit)
+              (unless (eobp)
+                (let* ((raw (string-trim-right
+                             (buffer-substring-no-properties
+                              (line-beginning-position) (line-end-position))))
+                       (trimmed (if (> (length raw) cols)
+                                    (concat (substring raw 0 (max 1 (- cols 1))) "…")
+                                  raw))
+                       (entry (if numbered
+                                  (format "%d| %s" (+ start i) trimmed)
+                                trimmed)))
+                  (push entry lines))
+                (forward-line 1)))
+            (when lines
+              (string-join (nreverse lines) "\n")))
+        (error nil)))))
+
+(defun excali-board--attachment-card-text (file line search time)
+  "Return card display text including a snippet preview for text files."
+  (let ((header (excali-board--format-attachment-label file line search time))
+        (snippet (and (null time)
+                      (excali-board--read-text-snippet file line 5 40))))
+    (if (and snippet (not (string-empty-p snippet)))
+        (concat header "\n────────\n" snippet)
+      header)))
+
 (defun excali-board-insert-attachment (file)
   "Insert local FILE as a static media card or a generic linked attachment."
   (interactive (list (excali-board-vault-read-file "Attachment: ")))
@@ -522,15 +574,18 @@ Returns plist (:line N :search S :time T)."
     (user-error "Choose an existing local file"))
   (if (excali-board-media-type file)
       (excali-board-insert-media file)
-    (let ((card (excali--make-element
-                 "rectangle" 60.0 60.0 '(width . 300.0) '(height . 120.0)
-                 '(backgroundColor . "#ffffff") '(fillStyle . "solid")
-                 '(roughness . 0) '(strokeWidth . 1)
-                 (cons 'link (concat "file://" file))
-                 (cons 'customData `((excaliBoardAttachment . ((file . ,file))))))))
+    (let* ((text (excali-board--attachment-card-text file nil nil nil))
+           (has-snippet (string-match-p "\n────────\n" text))
+           (card (excali--make-element
+                  "rectangle" 60.0 60.0
+                  (cons 'width (if has-snippet 360.0 300.0))
+                  (cons 'height (if has-snippet 180.0 120.0))
+                  '(backgroundColor . "#ffffff") '(fillStyle . "solid")
+                  '(roughness . 0) '(strokeWidth . 1)
+                  (cons 'link (concat "file://" file))
+                  (cons 'customData `((excaliBoardAttachment . ((file . ,file))))))))
       (setq excali--elements (append excali--elements (list card)))
-      (excali--set-text (excali--add-bound-text card)
-			(concat "Attachment\n" (file-name-nondirectory file)))
+      (excali--set-text (excali--add-bound-text card) text)
       (excali--select (list card))
       (excali--commit)
       (excali--render))))
@@ -551,15 +606,18 @@ Returns plist (:line N :search S :time T)."
          (att (excali-board--build-attachment-alist file line search time)))
     (if (excali-board-media-type file)
         (excali-board-insert-media file time)
-      (let ((card (excali--make-element
-                   "rectangle" 60.0 60.0 '(width . 320.0) '(height . 120.0)
-                   '(backgroundColor . "#ffffff") '(fillStyle . "solid")
-                   '(roughness . 0) '(strokeWidth . 1)
-                   (cons 'link (concat "file://" file))
-                   (cons 'customData `((excaliBoardAttachment . ,att))))))
+      (let* ((text (excali-board--attachment-card-text file line search time))
+             (has-snippet (string-match-p "\n────────\n" text))
+             (card (excali--make-element
+                    "rectangle" 60.0 60.0
+                    (cons 'width (if has-snippet 360.0 320.0))
+                    (cons 'height (if has-snippet 180.0 120.0))
+                    '(backgroundColor . "#ffffff") '(fillStyle . "solid")
+                    '(roughness . 0) '(strokeWidth . 1)
+                    (cons 'link (concat "file://" file))
+                    (cons 'customData `((excaliBoardAttachment . ,att))))))
         (setq excali--elements (append excali--elements (list card)))
-        (excali--set-text (excali--add-bound-text card)
-                          (excali-board--format-attachment-label file line search time))
+        (excali--set-text (excali--add-bound-text card) text)
         (excali--select (list card))
         (excali--commit)
         (excali--render)
@@ -582,12 +640,13 @@ Returns plist (:line N :search S :time T)."
            (line (plist-get target :line))
            (search (plist-get target :search))
            (time (plist-get target :time))
-           (new-att (excali-board--build-attachment-alist file line search time)))
+           (new-att (excali-board--build-attachment-alist file line search time))
+           (text (excali-board--attachment-card-text file line search time)))
       (setf (alist-get 'excaliBoardAttachment data) new-att)
       (excali--put card 'customData data)
       (excali--touch card)
       (excali--set-text (or (excali--bound-text-of card) (excali--add-bound-text card))
-                        (excali-board--format-attachment-label file line search time))
+                        text)
       (excali--commit)
       (excali--render))))
 

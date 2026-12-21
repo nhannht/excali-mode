@@ -63,6 +63,7 @@
       (when (excali--flowchart-node-p card)
         (push '("Add Child Node (TAB)" . add-child) items)
         (push '("Add Sibling Node (S-RET)" . add-sibling) items)
+        (push '("Fold / Unfold Subtree (S-TAB)" . toggle-fold) items)
         (push '("Tidy Mindmap Tree (C-c C-t)" . tidy) items))
       (push '("Edit Text (RET)" . edit-text) items)
       (when has-attachment
@@ -89,6 +90,7 @@
   (pcase choice
     ('add-child (excali-mindmap-add-child))
     ('add-sibling (excali-mindmap-add-sibling))
+    ('toggle-fold (excali-mindmap-toggle-fold))
     ('tidy (excali-mindmap-tidy))
     ('edit-text (excali-edit-text))
     ('open-attachment (excali-board-open-attachment))

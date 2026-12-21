@@ -104,5 +104,26 @@
                       (excali--aabb-for-element c1)
                       (excali--aabb-for-element c2))))))))
 
+(ert-deftest excali-mindmap-fold-and-unfold-subtree ()
+  (excali-mindmap-test--with-scene
+   (let ((root (excali-mindmap-test--make-node 100 200)))
+     (excali--select (list root))
+     (let ((c1 (excali-mindmap-add-child 'right t)))
+       (excali--deselect)
+       (excali--select (list c1))
+       (excali-mindmap-add-child 'right t)
+       ;; Initially 3 live nodes (root, c1, c2).
+       (should (= (length (seq-filter #'excali--flowchart-node-p (excali--live-elements))) 3))
+       ;; Fold root.
+       (excali--deselect)
+       (excali--select (list root))
+       (excali-mindmap-toggle-fold)
+       (should (= (excali-mindmap--folded-count root) 2))
+       (should (= (length (seq-filter #'excali--flowchart-node-p (excali--live-elements))) 1))
+       ;; Unfold root.
+       (excali-mindmap-toggle-fold)
+       (should-not (excali-mindmap--folded-count root))
+       (should (= (length (seq-filter #'excali--flowchart-node-p (excali--live-elements))) 3))))))
+
 (provide 'excali-mindmap-test)
 ;;; excali-mindmap-test.el ends here

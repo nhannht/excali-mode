@@ -70,5 +70,18 @@
                            (list "excali-vlc" nil "/usr/bin/vlc" "--start-time=135" file)))))
       (delete-file file))))
 
+(ert-deftest excali-board-text-snippet-preview ()
+  (let ((file (make-temp-file "excali-snip-" nil ".el")))
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (insert "line-1\nline-2\n(defun hello () 'world)\nline-4\nline-5\nline-6\n"))
+          (let ((snippet (excali-board--read-text-snippet file 3 2 30))
+                (card-text (excali-board--attachment-card-text file 3 nil nil)))
+            (should (equal snippet "3| (defun hello () 'world)\n4| line-4"))
+            (should (string-match-p "────────" card-text))
+            (should (string-match-p "3| (defun hello () 'world)" card-text))))
+      (delete-file file))))
+
 (provide 'excali-board-attachment-target-test)
 ;;; excali-board-attachment-target-test.el ends here
