@@ -303,6 +303,8 @@ Tool overlays (laser, lasso, eye dropper) go on top."
     (when-let* ((highlight (and (fboundp 'excali--binding-highlight-overlay)
                                 (excali--binding-highlight-overlay))))
       (push highlight overlays))
+    (when (fboundp 'excali-mindmap--edge-handle-overlays)
+      (setq overlays (append (excali-mindmap--edge-handle-overlays) overlays)))
     (when (fboundp 'excali--link-icon-overlays)
       (setq overlays (append (excali--link-icon-overlays) overlays)))
     (when (fboundp 'excali--snap-line-natives)

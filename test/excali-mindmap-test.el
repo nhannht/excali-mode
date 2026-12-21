@@ -125,5 +125,22 @@
        (should-not (excali-mindmap--folded-count root))
        (should (= (length (seq-filter #'excali--flowchart-node-p (excali--live-elements))) 3))))))
 
+(ert-deftest excali-mindmap-edge-handles-hit-and-connect ()
+  (excali-mindmap-test--with-scene
+   (let ((a (excali-mindmap-test--make-node 100 100 160 60))
+         (b (excali-mindmap-test--make-node 400 100 160 60)))
+     (excali--select (list a))
+     (let ((handles (excali-mindmap--edge-handles a)))
+       (should (equal (mapcar #'car handles) '(right down left up)))
+       (dolist (h handles)
+         (pcase-let ((`(,dir ,x ,y ,w ,hh) h))
+           (should (eq (excali-mindmap--edge-handle-at
+                        (cons (+ x (/ w 2.0)) (+ y (/ hh 2.0))))
+                       dir)))))
+     (let ((arrow (excali-mindmap-connect-nodes a b 'right)))
+       (should (excali--elbow-p arrow))
+       (should (equal (excali--binding-element-id arrow 'start) (excali--get a 'id)))
+       (should (equal (excali--binding-element-id arrow 'end) (excali--get b 'id)))))))
+
 (provide 'excali-mindmap-test)
 ;;; excali-mindmap-test.el ends here

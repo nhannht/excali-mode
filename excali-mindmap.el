@@ -31,6 +31,10 @@
 (declare-function excali--bound-text-of "excali-text")
 (declare-function excali--set-text "excali-text")
 (declare-function excali--remove-bound-element "excali-binding")
+(declare-function excali--ov "excali-handles")
+(declare-function excali--selection-color "excali-handles")
+(declare-function excali--hit "excali-hit")
+(declare-function excali--event-scene-xy "excali-view")
 
 (defconst excali-mindmap--directions '(right down left up)
   "Clockwise order of directions for spawning mindmap children.")
@@ -395,6 +399,95 @@ Unless NO-EDIT is non-nil, open text editing on the new node."
           (excali--touch node)
           (excali--commit)
           (excali--render))))))
+
+(defun excali-mindmap--edge-handles (node)
+  "Return quick-connect edge handles for NODE as (DIR X Y W H) in scene units."
+  (let* ((z (max 0.1 excali--zoom))
+         (size (/ 10.0 z))
+         (half (/ size 2.0))
+         (gap (/ 18.0 z))
+         (up-gap (/ 40.0 z))
+         (x1 (excali--el-x node))
+         (y1 (excali--el-y node))
+         (x2 (+ x1 (excali--el-w node)))
+         (y2 (+ y1 (excali--el-h node)))
+         (cx (/ (+ x1 x2) 2.0))
+         (cy (/ (+ y1 y2) 2.0)))
+    (list (list 'right (- (+ x2 gap) half) (- cy half) size size)
+          (list 'down (- cx half) (- (+ y2 gap) half) size size)
+          (list 'left (- (- x1 gap) half) (- cy half) size size)
+          (list 'up (- cx half) (- (- y1 up-gap) half) size size))))
+
+(defun excali-mindmap--edge-handle-overlays ()
+  "Return overlay circles for quick-connect handles on the selected node."
+  (when-let* ((node (excali--flowchart-selected-node)))
+    (mapcar (lambda (h)
+              (pcase-let ((`(,_ ,x ,y ,w ,hh) h))
+                (excali--ov "ov-circle" x y w hh
+                            :stroke (excali--selection-color)
+                            :fill "#eef0ff"
+                            :width 1.5)))
+            (excali-mindmap--edge-handles node))))
+
+(defun excali-mindmap--edge-handle-at (scene-xy)
+  "Return the direction of the edge handle under SCENE-XY, or nil."
+  (when-let* ((node (excali--flowchart-selected-node))
+              (pad (/ 4.0 (max 0.1 excali--zoom)))
+              (px (car scene-xy))
+              (py (cdr scene-xy)))
+    (cl-loop for (dir x y w h) in (excali-mindmap--edge-handles node)
+             when (and (<= (- x pad) px (+ x w pad))
+                       (<= (- y pad) py (+ y h pad)))
+             return dir)))
+
+(defun excali-mindmap-connect-nodes (source target &optional direction)
+  "Connect flowchart nodes SOURCE and TARGET with a bound elbow arrow."
+  (let* ((dir (or direction (excali-mindmap--direction-between source target)))
+         (arrow (excali--flowchart-arrow source target dir)))
+    (setq excali--elements (append excali--elements (list arrow)))
+    (excali--deselect)
+    (excali--select (list arrow))
+    (excali--commit)
+    (excali--render)
+    arrow))
+
+(defun excali-mindmap--edge-handle-mouse-down (_event start)
+  "Handle click (spawn child) or drag (connect arrow) on an edge handle.
+Return non-nil if START hit a quick-connect handle."
+  (when-let* ((source (excali--flowchart-selected-node))
+              (dir (excali-mindmap--edge-handle-at start)))
+    (let ((last-xy start)
+          (dragged nil)
+          (thresh (/ 6.0 (max 0.1 excali--zoom))))
+      (catch 'done
+        (while t
+          (let ((ev (read-event)))
+            (cond
+             ((mouse-movement-p ev)
+              (when-let* ((xy (excali--event-scene-xy ev)))
+                (setq last-xy xy)
+                (when (or (> (abs (- (car xy) (car start))) thresh)
+                          (> (abs (- (cdr xy) (cdr start))) thresh))
+                  (setq dragged t))))
+             ((and (eq (event-basic-type ev) 'mouse-1)
+                   (not (memq 'down (event-modifiers ev))))
+              (when-let* ((xy (excali--event-scene-xy ev)))
+                (setq last-xy xy))
+              (throw 'done nil))
+             (t
+              (push ev unread-command-events)
+              (throw 'done nil))))))
+      (if (not dragged)
+          (excali-mindmap-add-child dir)
+        (let* ((hit (excali--hit last-xy))
+               (target (and hit (if (equal (excali--get hit 'type) "text")
+                                    (excali--container-of hit)
+                                  hit))))
+          (when (and target
+                     (not (eq target source))
+                     (excali--flowchart-node-p target))
+            (excali-mindmap-connect-nodes source target dir)))))
+    t))
 
 ;;;###autoload
 (defun excali-mindmap-backtab-dwim ()

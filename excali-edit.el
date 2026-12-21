@@ -296,6 +296,8 @@ adds to it."
       ;; A selected elbow arrow's ends and segment midpoints.
       ((and 'select (guard (excali--elbow-mouse-down start))))
       ((and 'select (guard (excali--linear-mouse-down event start))))
+      ((and 'select (guard (and (fboundp 'excali-mindmap--edge-handle-mouse-down)
+                                (excali-mindmap--edge-handle-mouse-down event start)))))
       ((and 'select (let handle (excali--handle-at start)) (guard handle))
        (excali--transform-drag handle start shift
                               (memq 'meta (event-modifiers event))))
