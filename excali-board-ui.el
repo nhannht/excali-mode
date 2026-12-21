@@ -434,6 +434,85 @@ Limit its outer size to 720 by 480 pixels, leaving a margin on small frames."
           (excali--render))
       (set-marker marker nil))))
 
+(defun excali-board--parse-timestamp (spec)
+  "Parse timestamp SPEC (\"135\", \"2:15\", \"1:02:15\", or \"135s\") to integer seconds.
+Return nil when SPEC is empty or invalid."
+  (when (and (stringp spec) (not (string-empty-p (string-trim spec))))
+    (let ((s (string-trim spec)))
+      (cond
+       ((string-match "\\`\\([0-9]+\\)s?\\'" s)
+        (string-to-number (match-string 1 s)))
+       ((string-match "\\`\\([0-9]+\\):\\([0-5]?[0-9]\\)\\'" s)
+        (+ (* 60 (string-to-number (match-string 1 s)))
+           (string-to-number (match-string 2 s))))
+       ((string-match "\\`\\([0-9]+\\):\\([0-5]?[0-9]\\):\\([0-5]?[0-9]\\)\\'" s)
+        (+ (* 3600 (string-to-number (match-string 1 s)))
+           (* 60 (string-to-number (match-string 2 s)))
+           (string-to-number (match-string 3 s))))
+       (t nil)))))
+
+(defun excali-board--format-timestamp (seconds)
+  "Format integer SECONDS as MM:SS or H:MM:SS."
+  (let* ((sec (max 0 (truncate seconds)))
+         (h (/ sec 3600))
+         (m (/ (mod sec 3600) 60))
+         (s (mod sec 60)))
+    (if (> h 0)
+        (format "%d:%02d:%02d" h m s)
+      (format "%02d:%02d" m s))))
+
+(defun excali-board--media-playable-p (file)
+  "Return non-nil if FILE is a video or audio file playable with VLC."
+  (let ((type (excali-board-media-type file)))
+    (member type '("video" "audio"))))
+
+(defun excali-board--format-attachment-label (file line search time)
+  "Return card display text for FILE with optional LINE, SEARCH, or TIME."
+  (let ((base (file-name-nondirectory file))
+        (media-type (excali-board-media-type file)))
+    (cond
+     ((integerp time)
+      (format "%s\n%s @ %s"
+              (if media-type (upcase media-type) "Attachment")
+              base
+              (excali-board--format-timestamp time)))
+     ((integerp line)
+      (format "Attachment\n%s:%d" base line))
+     ((and (stringp search) (not (string-empty-p search)))
+      (format "Attachment\n%s::%s" base search))
+     (media-type
+      (format "%s\n%s" (upcase media-type) base))
+     (t
+      (format "Attachment\n%s" base)))))
+
+(defun excali-board--build-attachment-alist (file line search time)
+  "Build `excaliBoardAttachment' alist for FILE with optional target fields."
+  (let ((entry `((file . ,file))))
+    (when (integerp line)
+      (push (cons 'line line) entry))
+    (when (and (stringp search) (not (string-empty-p search)))
+      (push (cons 'search search) entry))
+    (when (integerp time)
+      (push (cons 'time time) entry))
+    (nreverse entry)))
+
+(defun excali-board--prompt-location (file)
+  "Prompt for an optional target inside FILE.
+Returns plist (:line N :search S :time T)."
+  (if (excali-board--media-playable-p file)
+      (let* ((raw (read-string "Timestamp (e.g. 2:15 or 135, blank for start): "))
+             (secs (excali-board--parse-timestamp raw)))
+        (when (and (not (string-empty-p (string-trim raw))) (null secs))
+          (user-error "Invalid timestamp %S (use seconds, MM:SS, or H:MM:SS)" raw))
+        (list :time secs))
+    (let* ((raw (string-trim
+                 (read-string "Location (line number, *Heading, or search; blank for top): "))))
+      (cond
+       ((string-empty-p raw) nil)
+       ((string-match-p "\\`[1-9][0-9]*\\'" raw)
+        (list :line (string-to-number raw)))
+       (t (list :search raw))))))
+
 (defun excali-board-insert-attachment (file)
   "Insert local FILE as a static media card or a generic linked attachment."
   (interactive (list (excali-board-vault-read-file "Attachment: ")))
@@ -456,21 +535,98 @@ Limit its outer size to 720 by 480 pixels, leaving a margin on small frames."
       (excali--commit)
       (excali--render))))
 
+(defun excali-board-insert-attachment-at-location (file &optional target)
+  "Insert local FILE with an optional TARGET plist (:line :search :time)."
+  (interactive
+   (let* ((f (expand-file-name (excali-board-vault-read-file "Attachment: ")))
+          (loc (excali-board--prompt-location f)))
+     (list f loc)))
+  (excali-board--require-board)
+  (setq file (expand-file-name file))
+  (when (or (file-remote-p file) (not (file-regular-p file)))
+    (user-error "Choose an existing local file"))
+  (let* ((line (plist-get target :line))
+         (search (plist-get target :search))
+         (time (plist-get target :time))
+         (att (excali-board--build-attachment-alist file line search time)))
+    (if (excali-board-media-type file)
+        (excali-board-insert-media file time)
+      (let ((card (excali--make-element
+                   "rectangle" 60.0 60.0 '(width . 320.0) '(height . 120.0)
+                   '(backgroundColor . "#ffffff") '(fillStyle . "solid")
+                   '(roughness . 0) '(strokeWidth . 1)
+                   (cons 'link (concat "file://" file))
+                   (cons 'customData `((excaliBoardAttachment . ,att))))))
+        (setq excali--elements (append excali--elements (list card)))
+        (excali--set-text (excali--add-bound-text card)
+                          (excali-board--format-attachment-label file line search time))
+        (excali--select (list card))
+        (excali--commit)
+        (excali--render)
+        card))))
+
+(defun excali-board-set-attachment-location ()
+  "Set or update the line, search, or media timestamp on the selected card."
+  (interactive)
+  (excali-board--require-board)
+  (let* ((element (car excali--selection))
+         (card (if (equal (excali--get element 'type) "text")
+                   (excali--container-of element) element))
+         (data (copy-tree (excali--get card 'customData) t))
+         (att (alist-get 'excaliBoardAttachment data))
+         (file (or (alist-get 'file (excali-board-media-data card))
+                   (alist-get 'file att))))
+    (unless (and card (stringp file) (not (file-remote-p file)) (file-regular-p file))
+      (user-error "Select one available local attachment"))
+    (let* ((target (excali-board--prompt-location file))
+           (line (plist-get target :line))
+           (search (plist-get target :search))
+           (time (plist-get target :time))
+           (new-att (excali-board--build-attachment-alist file line search time)))
+      (setf (alist-get 'excaliBoardAttachment data) new-att)
+      (excali--put card 'customData data)
+      (excali--touch card)
+      (excali--set-text (or (excali--bound-text-of card) (excali--add-bound-text card))
+                        (excali-board--format-attachment-label file line search time))
+      (excali--commit)
+      (excali--render))))
+
 (defun excali-board-open-attachment ()
-  "Open the selected local attachment in Emacs, never via a shell."
+  "Open the selected local attachment in Emacs or VLC (for media timestamps)."
   (interactive)
   (let* ((element (car excali--selection))
          (card (if (equal (excali--get element 'type) "text")
                    (excali--container-of element) element))
+         (att (alist-get 'excaliBoardAttachment (excali--get card 'customData)))
          (file (or (alist-get 'file (excali-board-media-data card))
-                   (alist-get 'file (alist-get 'excaliBoardAttachment
-                                              (excali--get card 'customData))))))
+                   (alist-get 'file att)))
+         (line (alist-get 'line att))
+         (search (alist-get 'search att))
+         (time (alist-get 'time att)))
     (unless (and (= (length (seq-remove #'excali--bound-text-p excali--selection)) 1)
                  (stringp file) (file-name-absolute-p file)
                  (not (file-remote-p file)) (file-regular-p file))
       (user-error "Select one available local attachment"))
-    (let ((enable-local-eval nil) (enable-local-variables :safe))
-      (find-file-other-window file))))
+    (if (and (integerp time) (excali-board--media-playable-p file))
+        (let ((vlc (executable-find "vlc")))
+          (unless vlc
+            (user-error "VLC executable not found on PATH"))
+          (start-process "excali-vlc" nil vlc
+                         (format "--start-time=%d" (max 0 time))
+                         file)
+          (message "Opening %s at %s in VLC"
+                   (file-name-nondirectory file)
+                   (excali-board--format-timestamp time)))
+      (let ((enable-local-eval nil) (enable-local-variables :safe))
+        (find-file-other-window file)
+        (cond
+         ((and (integerp line) (> line 0))
+          (goto-char (point-min))
+          (forward-line (1- line))
+          (when (get-buffer-window (current-buffer))
+            (recenter)))
+         ((and (stringp search) (not (string-empty-p search)))
+          (org-link-search search)))))))
 
 (defun excali-board-connect (label)
   "Connect two selected shapes with a bound arrow and optional LABEL.
@@ -524,6 +680,7 @@ Direction follows selection order.  Org source links are not modified."
   (define-key excali-board-mode-map (kbd "M-n") #'excali-board-scroll-up)
   (define-key excali-board-mode-map (kbd "M-p") #'excali-board-scroll-down)
   (define-key excali-board-mode-map (kbd "C-c C-a") #'excali-board-insert-attachment)
+  (define-key excali-board-mode-map (kbd "C-c C-A") #'excali-board-insert-attachment-at-location)
   (define-key excali-board-mode-map (kbd "C-c C-f") #'excali-board-open-attachment)
   (define-key excali-board-mode-map (kbd "C-c C-l") #'excali-board-connect))
 

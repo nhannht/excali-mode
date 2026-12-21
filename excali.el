@@ -50,6 +50,8 @@
 (require 'excali-linear)
 (require 'excali-elbow)
 (require 'excali-flowchart)
+(require 'excali-mindmap)
+(require 'excali-context-menu)
 (require 'excali-snap)
 (require 'excali-frame)
 (require 'excali-erase)
@@ -115,7 +117,7 @@ or deselect."
   "M-s-<down-mouse-1>" #'excali-mouse-down
   "<double-down-mouse-1>" #'excali-double-click
   "<down-mouse-2>" #'excali-mouse-pan
-  "<down-mouse-3>" #'excali-mouse-pan
+  "<down-mouse-3>" #'excali-mouse-right
   "<mouse-movement>" #'excali-mouse-move
   ;; The canvas is one character: Emacs's region and secondary selection
   ;; commands would only highlight it whole, whichever click reaches them.
@@ -168,7 +170,10 @@ or deselect."
   "S-<left>" #'excali-nudge-left-large "S-<right>" #'excali-nudge-right-large
   "S-<up>" #'excali-nudge-up-large "S-<down>" #'excali-nudge-down-large
   "H" #'excali-flip-horizontal "V" #'excali-flip-vertical
-  "TAB" #'excali-convert-type "<backtab>" #'excali-convert-type-backward
+  "TAB" #'excali-mindmap-tab-dwim "<backtab>" #'excali-convert-type-backward
+  "M-t" #'excali-convert-type "C-<tab>" #'excali-convert-type
+  "S-<return>" #'excali-mindmap-add-sibling
+  "C-c C-t" #'excali-mindmap-tidy
   "M-h" #'excali-distribute-horizontally "M-v" #'excali-distribute-vertically
   "S-s-<up>" #'excali-align-top "S-s-<down>" #'excali-align-bottom
   "S-s-<left>" #'excali-align-left "S-s-<right>" #'excali-align-right

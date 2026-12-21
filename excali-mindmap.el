@@ -1,0 +1,322 @@
+;;; excali-mindmap.el --- Freeplane-style mindmap editing for Excali  -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026 yibie, nhannht
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+
+;; Fast keyboard mindmap editing built on top of `excali-flowchart'.
+;;
+;; - `excali-mindmap-tab-dwim' (TAB): when one flowchart node is selected,
+;;   spawn a connected child node in the next clockwise non-overlapping
+;;   direction, jump selection to it, and open text editing immediately.
+;;   Otherwise fall back to `excali-convert-type'.
+;; - `excali-mindmap-add-sibling' (S-RET): spawn a sibling node under the
+;;   same parent and open text editing immediately.
+;; - `excali-mindmap-tidy' (C-c C-t): recursively re-layout the mindmap
+;;   tree rooted at the selected node so siblings never overlap.
+
+;;; Code:
+
+(require 'excali-core)
+(require 'excali-select)
+(require 'excali-binding)
+(require 'excali-elbow)
+(require 'excali-flowchart)
+(require 'excali-history)
+
+(declare-function excali-convert-type "excali-actions")
+(declare-function excali--edit-container-text "excali-edit")
+(declare-function excali--bound-text-of "excali-text")
+(declare-function excali--remove-bound-element "excali-binding")
+
+(defconst excali-mindmap--directions '(right down left up)
+  "Clockwise order of directions for spawning mindmap children.")
+
+(defconst excali-mindmap--tidy-gap-x 90.0
+  "Horizontal spacing between parent and child columns in tidy layout.")
+
+(defconst excali-mindmap--tidy-gap-y 36.0
+  "Vertical spacing between sibling subtrees in tidy layout.")
+
+(defun excali-mindmap--center (element)
+  "Return (CX . CY) center coordinates of ELEMENT."
+  (cons (+ (excali--el-x element) (/ (excali--el-w element) 2.0))
+        (+ (excali--el-y element) (/ (excali--el-h element) 2.0))))
+
+(defun excali-mindmap--direction-between (from to)
+  "Return cardinal direction (`right', `down', `left', `up') from FROM to TO."
+  (pcase-let* ((`(,fx . ,fy) (excali-mindmap--center from))
+               (`(,tx . ,ty) (excali-mindmap--center to))
+               (dx (- tx fx))
+               (dy (- ty fy)))
+    (if (>= (abs dx) (abs dy))
+        (if (>= dx 0) 'right 'left)
+      (if (>= dy 0) 'down 'up))))
+
+(defun excali-mindmap--opposite (direction)
+  "Return the opposite cardinal direction of DIRECTION."
+  (pcase direction
+    ('right 'left)
+    ('left 'right)
+    ('down 'up)
+    ('up 'down)))
+
+(defun excali-mindmap--outgoing (node)
+  "Return list of (CHILD . ARROW) for live flowchart nodes linked out of NODE."
+  (let ((node-id (excali--get node 'id))
+        result)
+    (dolist (arrow (excali--live-elements))
+      (when (and (excali--elbow-p arrow)
+                 (equal (excali--binding-element-id arrow 'start) node-id))
+        (when-let* ((end-id (excali--binding-element-id arrow 'end))
+                    (child (excali--live-element-by-id end-id))
+                    ((excali--flowchart-node-p child)))
+          (push (cons child arrow) result))))
+    (nreverse result)))
+
+(defun excali-mindmap--incoming (node)
+  "Return (PARENT . ARROW) for the first live parent pointing to NODE, or nil."
+  (let ((node-id (excali--get node 'id)))
+    (cl-loop for arrow in (excali--live-elements)
+             when (and (excali--elbow-p arrow)
+                       (equal (excali--binding-element-id arrow 'end) node-id))
+             for start-id = (excali--binding-element-id arrow 'start)
+             for parent = (and start-id (excali--live-element-by-id start-id))
+             when (and parent (excali--flowchart-node-p parent))
+             return (cons parent arrow))))
+
+(defun excali-mindmap--next-clockwise-direction (node)
+  "Choose the next clockwise direction around NODE with fewest existing children.
+Avoids doubling back toward NODE's parent when other directions are free."
+  (let* ((children (mapcar #'car (excali-mindmap--outgoing node)))
+         (incoming (excali-mindmap--incoming node))
+         (parent-dir (and incoming
+                          (excali-mindmap--direction-between node (car incoming))))
+         (counts (mapcar (lambda (d) (cons d 0)) excali-mindmap--directions))
+         (start-dir (cond
+                     (children
+                      (let* ((last-dir (excali-mindmap--direction-between node (car (last children))))
+                             (idx (cl-position last-dir excali-mindmap--directions)))
+                        (nth (mod (1+ (or idx 0)) 4) excali-mindmap--directions)))
+                     (incoming
+                      (excali-mindmap--direction-between (car incoming) node))
+                     (t 'right))))
+    (dolist (child children)
+      (let ((d (excali-mindmap--direction-between node child)))
+        (cl-incf (cdr (assq d counts)))))
+    (let* ((start-idx (or (cl-position start-dir excali-mindmap--directions) 0))
+           (ordered (cl-loop for i below 4
+                             collect (nth (mod (+ start-idx i) 4)
+                                          excali-mindmap--directions)))
+           (preferred (or (seq-remove (lambda (d) (eq d parent-dir)) ordered)
+                          ordered)))
+      (car (sort (copy-sequence preferred)
+                 (lambda (a b)
+                   (< (cdr (assq a counts)) (cdr (assq b counts)))))))))
+
+(defun excali-mindmap--obstacles-except (exclude-node)
+  "Return AABBs of all live flowchart nodes except EXCLUDE-NODE."
+  (delq nil
+        (mapcar (lambda (el)
+                  (and (not (eq el exclude-node))
+                       (excali--flowchart-node-p el)
+                       (excali--aabb-for-element el)))
+                (excali--live-elements))))
+
+(defun excali-mindmap--place-child (parent direction)
+  "Return non-overlapping (X . Y) for a new child of PARENT in DIRECTION."
+  (let* ((obstacles (excali-mindmap--obstacles-except parent))
+         (placed (excali--flowchart-place parent direction 1 obstacles nil)))
+    (caar placed)))
+
+(defun excali-mindmap--remove-node-and-arrow (parent child arrow)
+  "Remove a cancelled blank CHILD node and its connecting ARROW from PARENT."
+  (excali--remove-bound-element parent arrow)
+  (excali--remove-bound-element child arrow)
+  (setq excali--elements
+        (seq-remove (lambda (el) (or (eq el child) (eq el arrow)))
+                    excali--elements)))
+
+;;;###autoload
+(defun excali-mindmap-add-child (&optional direction no-edit)
+  "Create a child node connected to the selected flowchart node.
+DIRECTION defaults to the next clockwise non-overlapping direction.
+Unless NO-EDIT is non-nil, immediately open text editing on the child;
+cancelling with empty text removes the empty child and its arrow."
+  (interactive)
+  (when excali--flowchart-pending
+    (excali--flowchart-commit))
+  (let ((parent (excali--flowchart-selected-node)))
+    (unless parent
+      (user-error "Select one flowchart node first"))
+    (let* ((dir (or direction (excali-mindmap--next-clockwise-direction parent)))
+           (pos (excali-mindmap--place-child parent dir))
+           (child (excali--flowchart-clone parent (car pos) (cdr pos))))
+      (setq excali--elements (append excali--elements (list child)))
+      (let ((arrow (excali--flowchart-arrow parent child dir)))
+        (setq excali--elements (append excali--elements (list arrow)))
+        (excali--deselect)
+        (excali--select (list child))
+        (excali--scroll-into-view (excali--element-box child))
+        (excali--commit)
+        (excali--render)
+        (unless no-edit
+          (excali--edit-container-text child)
+          (unless (excali--bound-text-of child)
+            (excali-mindmap--remove-node-and-arrow parent child arrow)
+            (excali--deselect)
+            (excali--select (list parent))
+            (excali--commit)
+            (excali--render)))
+        child))))
+
+;;;###autoload
+(defun excali-mindmap-add-sibling (&optional no-edit)
+  "Create a sibling node under the selected node's parent.
+If the selected node has no parent, create a child instead.
+Unless NO-EDIT is non-nil, open text editing on the new node."
+  (interactive)
+  (let ((node (excali--flowchart-selected-node)))
+    (unless node
+      (user-error "Select one flowchart node first"))
+    (if-let* ((incoming (excali-mindmap--incoming node))
+              (parent (car incoming))
+              (dir (excali-mindmap--direction-between parent node)))
+        (progn
+          (excali--deselect)
+          (excali--select (list parent))
+          (excali-mindmap-add-child dir no-edit))
+      (excali-mindmap-add-child nil no-edit))))
+
+;;;###autoload
+(defun excali-mindmap-tab-dwim ()
+  "Add a clockwise mindmap child when one node is selected, else convert type."
+  (interactive)
+  (if (excali--flowchart-selected-node)
+      (excali-mindmap-add-child)
+    (excali-convert-type)))
+
+(defun excali-mindmap--root (node)
+  "Walk incoming arrows from NODE to find the mindmap root."
+  (let ((current node)
+        (visited (list (excali--get node 'id))))
+    (while-let ((incoming (excali-mindmap--incoming current))
+                (parent (car incoming))
+                (pid (excali--get parent 'id))
+                ((not (member pid visited))))
+      (push pid visited)
+      (setq current parent))
+    current))
+
+(defun excali-mindmap--collect-tree-arrows (node visited)
+  "Collect all outgoing arrows reachable from NODE using VISITED hash table."
+  (puthash (excali--get node 'id) t visited)
+  (let (arrows)
+    (pcase-dolist (`(,child . ,arrow) (excali-mindmap--outgoing node))
+      (unless (gethash (excali--get child 'id) visited)
+        (push arrow arrows)
+        (setq arrows (nconc arrows (excali-mindmap--collect-tree-arrows child visited)))))
+    arrows))
+
+(defun excali-mindmap--move-node-to (node x y)
+  "Move NODE and any bound label so NODE's top-left corner sits at X, Y."
+  (let ((dx (- x (excali--el-x node)))
+        (dy (- y (excali--el-y node))))
+    (when (or (> (abs dx) 0.01) (> (abs dy) 0.01))
+      (excali--put node 'x (float x))
+      (excali--put node 'y (float y))
+      (excali--touch node)
+      (when-let* ((label (excali--bound-text-of node)))
+        (excali--put label 'x (+ (excali--el-x label) dx))
+        (excali--put label 'y (+ (excali--el-y label) dy))
+        (excali--touch label)))))
+
+(defun excali-mindmap--subtree-height (node visited)
+  "Return total vertical height needed for NODE's subtree."
+  (puthash (excali--get node 'id) t visited)
+  (let ((children (seq-remove
+                   (lambda (c) (gethash (excali--get c 'id) visited))
+                   (mapcar #'car (excali-mindmap--outgoing node)))))
+    (if (null children)
+        (excali--el-h node)
+      (max (excali--el-h node)
+           (+ (cl-loop for c in children
+                       sum (excali-mindmap--subtree-height c visited))
+              (* (1- (length children)) excali-mindmap--tidy-gap-y))))))
+
+(defun excali-mindmap--layout-branch (node side-sign x top-y visited)
+  "Place NODE and descendants at X, TOP-Y on SIDE-SIGN (+1 right, -1 left)."
+  (puthash (excali--get node 'id) t visited)
+  (let* ((h (excali--el-h node))
+         (w (excali--el-w node))
+         (children (seq-remove
+                    (lambda (c) (gethash (excali--get c 'id) visited))
+                    (mapcar #'car (excali-mindmap--outgoing node))))
+         (sub-h (let ((ht (make-hash-table :test #'equal)))
+                  (excali-mindmap--subtree-height node ht))))
+    (excali-mindmap--move-node-to node x (+ top-y (/ (- sub-h h) 2.0)))
+    (when children
+      (let ((child-y top-y))
+        (dolist (child children)
+          (let* ((cw (excali--el-w child))
+                 (ch (let ((ht (make-hash-table :test #'equal)))
+                       (excali-mindmap--subtree-height child ht)))
+                 (child-x (if (> side-sign 0)
+                              (+ x w excali-mindmap--tidy-gap-x)
+                            (- x excali-mindmap--tidy-gap-x cw))))
+            (excali-mindmap--layout-branch child side-sign child-x child-y visited)
+            (setq child-y (+ child-y ch excali-mindmap--tidy-gap-y))))))))
+
+;;;###autoload
+(defun excali-mindmap-tidy ()
+  "Re-layout the mindmap tree rooted at the selected node without overlap."
+  (interactive)
+  (let ((node (excali--flowchart-selected-node)))
+    (unless node
+      (user-error "Select one flowchart node first"))
+    (let* ((root (excali-mindmap--root node))
+           (rx (excali--el-x root))
+           (ry (excali--el-y root))
+           (rw (excali--el-w root))
+           (rh (excali--el-h root))
+           (children (mapcar #'car (excali-mindmap--outgoing root)))
+           (right-children (seq-filter (lambda (c)
+                                         (memq (excali-mindmap--direction-between root c)
+                                               '(right down)))
+                                       children))
+           (left-children (seq-remove (lambda (c) (memq c right-children)) children))
+           (visited (make-hash-table :test #'equal)))
+      (puthash (excali--get root 'id) t visited)
+      (when right-children
+        (let* ((total-h (+ (cl-loop for c in right-children
+                                    sum (let ((ht (make-hash-table :test #'equal)))
+                                          (excali-mindmap--subtree-height c ht)))
+                           (* (1- (length right-children)) excali-mindmap--tidy-gap-y)))
+               (cy (+ ry (/ (- rh total-h) 2.0))))
+          (dolist (child right-children)
+            (let ((ch (let ((ht (make-hash-table :test #'equal)))
+                        (excali-mindmap--subtree-height child ht))))
+              (excali-mindmap--layout-branch
+               child 1 (+ rx rw excali-mindmap--tidy-gap-x) cy visited)
+              (setq cy (+ cy ch excali-mindmap--tidy-gap-y))))))
+      (when left-children
+        (let* ((total-h (+ (cl-loop for c in left-children
+                                    sum (let ((ht (make-hash-table :test #'equal)))
+                                          (excali-mindmap--subtree-height c ht)))
+                           (* (1- (length left-children)) excali-mindmap--tidy-gap-y)))
+               (cy (+ ry (/ (- rh total-h) 2.0))))
+          (dolist (child left-children)
+            (let ((ch (let ((ht (make-hash-table :test #'equal)))
+                        (excali-mindmap--subtree-height child ht))))
+              (excali-mindmap--layout-branch
+               child -1 (- rx excali-mindmap--tidy-gap-x (excali--el-w child)) cy visited)
+              (setq cy (+ cy ch excali-mindmap--tidy-gap-y))))))
+      (dolist (arrow (excali-mindmap--collect-tree-arrows
+                      root (make-hash-table :test #'equal)))
+        (excali--elbow-route-fresh arrow))
+      (excali--commit)
+      (excali--render))))
+
+(provide 'excali-mindmap)
+;;; excali-mindmap.el ends here
