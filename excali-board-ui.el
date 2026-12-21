@@ -652,11 +652,42 @@ Shows at most MAX-LINES (default 5) truncated to MAX-COLS (default 40)."
 
 (defvar emms-player-vlc-parameters)
 (declare-function emms-play-file "emms-source-file")
+(declare-function thauma-inline-play-file "thauma-inline")
+(declare-function thauma-inline-stop-all "thauma-inline")
+(declare-function mpv-canvas-available-p "mpv-canvas")
+
+(defun excali-board--open-media-with-thauma (file time)
+  "Open video FILE at TIME seconds in a dedicated Emacs 32 `thauma' buffer."
+  (let* ((name (format "*thauma: %s*" (file-name-nondirectory file)))
+         (buf (get-buffer-create name))
+         (has-time (and (integerp time) (> time 0))))
+    (pop-to-buffer buf)
+    (with-current-buffer buf
+      (when (fboundp 'thauma-inline-stop-all)
+        (thauma-inline-stop-all))
+      (let ((inhibit-read-only t))
+        (erase-buffer))
+      (when (fboundp 'org-mode) (org-mode))
+      (insert (format "* %s\n\n[[file:%s]]\n\n"
+                      (file-name-nondirectory file) file))
+      (goto-char (point-min))
+      (forward-line 2)
+      (thauma-inline-play-file file (and has-time (float time))))
+    (if has-time
+        (message "Playing %s at %s in thauma"
+                 (file-name-nondirectory file)
+                 (excali-board--format-timestamp time))
+      (message "Playing %s in thauma" (file-name-nondirectory file)))))
 
 (defun excali-board--open-media-with-vlc (file time)
-  "Open media FILE at TIME seconds through EMMS (preferred) or VLC directly."
+  "Open media FILE at TIME seconds via `thauma', EMMS, or VLC directly."
   (let ((has-time (and (integerp time) (> time 0))))
     (cond
+     ((and (equal (excali-board-media-type file) "video")
+           (fboundp 'thauma-inline-play-file)
+           (fboundp 'mpv-canvas-available-p)
+           (mpv-canvas-available-p))
+      (excali-board--open-media-with-thauma file time))
      ((fboundp 'emms-play-file)
       (let ((emms-player-vlc-parameters
              (if has-time
@@ -674,11 +705,15 @@ Shows at most MAX-LINES (default 5) truncated to MAX-COLS (default 40)."
                (if has-time
                    (list (format "--start-time=%d" time) file)
                  (list file))))))
-    (if has-time
-        (message "Opening %s at %s in VLC"
-                 (file-name-nondirectory file)
-                 (excali-board--format-timestamp time))
-      (message "Opening %s in VLC" (file-name-nondirectory file)))))
+    (unless (and (equal (excali-board-media-type file) "video")
+                 (fboundp 'thauma-inline-play-file)
+                 (fboundp 'mpv-canvas-available-p)
+                 (mpv-canvas-available-p))
+      (if has-time
+          (message "Opening %s at %s in VLC"
+                   (file-name-nondirectory file)
+                   (excali-board--format-timestamp time))
+        (message "Opening %s in VLC" (file-name-nondirectory file))))))
 
 (defun excali-board-open-attachment ()
   "Open the selected local attachment in Emacs or VLC (via EMMS when loaded)."
