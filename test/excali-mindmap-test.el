@@ -142,5 +142,14 @@
        (should (equal (excali--binding-element-id arrow 'start) (excali--get a 'id)))
        (should (equal (excali--binding-element-id arrow 'end) (excali--get b 'id)))))))
 
+(ert-deftest excali-mindmap-selected-node-tolerates-grouped-label ()
+  (excali-mindmap-test--with-scene
+   (let* ((shape (excali-mindmap-test--make-node 100 100 160 60))
+          (label (excali--make-text-element 120 120 "Grouped")))
+     (setq excali--elements (append excali--elements (list label)))
+     (excali--select (list shape label))
+     (should-not (excali--flowchart-selected-node))
+     (should (eq (excali-mindmap--selected-node) shape)))))
+
 (provide 'excali-mindmap-test)
 ;;; excali-mindmap-test.el ends here

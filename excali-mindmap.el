@@ -144,6 +144,16 @@ Avoids doubling back toward NODE's parent when other directions are free."
         (seq-remove (lambda (el) (or (eq el child) (eq el arrow)))
                     excali--elements)))
 
+(defun excali-mindmap--selected-node ()
+  "Return the selected flowchart node, tolerating grouped label text."
+  (or (excali--flowchart-selected-node)
+      (let* ((non-bound (seq-remove #'excali--bound-text-p excali--selection))
+             (nodes (seq-filter #'excali--flowchart-node-p non-bound))
+             (others (seq-remove #'excali--flowchart-node-p non-bound)))
+        (and (= (length nodes) 1)
+             (seq-every-p (lambda (e) (equal (excali--get e 'type) "text")) others)
+             (car nodes)))))
+
 ;;;###autoload
 (defun excali-mindmap-add-child (&optional direction no-edit)
   "Create a child node connected to the selected flowchart node.
@@ -153,7 +163,7 @@ cancelling with empty text removes the empty child and its arrow."
   (interactive)
   (when excali--flowchart-pending
     (excali--flowchart-commit))
-  (let ((parent (excali--flowchart-selected-node)))
+  (let ((parent (excali-mindmap--selected-node)))
     (unless parent
       (user-error "Select one flowchart node first"))
     (let* ((dir (or direction (excali-mindmap--next-clockwise-direction parent)))
@@ -183,7 +193,7 @@ cancelling with empty text removes the empty child and its arrow."
 If the selected node has no parent, create a child instead.
 Unless NO-EDIT is non-nil, open text editing on the new node."
   (interactive)
-  (let ((node (excali--flowchart-selected-node)))
+  (let ((node (excali-mindmap--selected-node)))
     (unless node
       (user-error "Select one flowchart node first"))
     (if-let* ((incoming (excali-mindmap--incoming node))
@@ -199,7 +209,7 @@ Unless NO-EDIT is non-nil, open text editing on the new node."
 (defun excali-mindmap-tab-dwim ()
   "Add a clockwise mindmap child when one node is selected, else convert type."
   (interactive)
-  (if (excali--flowchart-selected-node)
+  (if (excali-mindmap--selected-node)
       (excali-mindmap-add-child)
     (excali-convert-type)))
 
@@ -278,7 +288,7 @@ Unless NO-EDIT is non-nil, open text editing on the new node."
 (defun excali-mindmap-tidy ()
   "Re-layout the mindmap tree rooted at the selected node without overlap."
   (interactive)
-  (let ((node (excali--flowchart-selected-node)))
+  (let ((node (excali-mindmap--selected-node)))
     (unless node
       (user-error "Select one flowchart node first"))
     (let* ((root (excali-mindmap--root node))
@@ -359,7 +369,7 @@ Unless NO-EDIT is non-nil, open text editing on the new node."
 (defun excali-mindmap-toggle-fold ()
   "Fold or unfold the selected node's descendant subtree."
   (interactive)
-  (let ((node (excali--flowchart-selected-node)))
+  (let ((node (excali-mindmap--selected-node)))
     (unless node
       (user-error "Select one flowchart node first"))
     (let ((node-id (excali--get node 'id))
@@ -420,7 +430,7 @@ Unless NO-EDIT is non-nil, open text editing on the new node."
 
 (defun excali-mindmap--edge-handle-overlays ()
   "Return overlay circles for quick-connect handles on the selected node."
-  (when-let* ((node (excali--flowchart-selected-node)))
+  (when-let* ((node (excali-mindmap--selected-node)))
     (mapcar (lambda (h)
               (pcase-let ((`(,_ ,x ,y ,w ,hh) h))
                 (excali--ov "ov-circle" x y w hh
@@ -431,7 +441,7 @@ Unless NO-EDIT is non-nil, open text editing on the new node."
 
 (defun excali-mindmap--edge-handle-at (scene-xy)
   "Return the direction of the edge handle under SCENE-XY, or nil."
-  (when-let* ((node (excali--flowchart-selected-node))
+  (when-let* ((node (excali-mindmap--selected-node))
               (pad (/ 4.0 (max 0.1 excali--zoom)))
               (px (car scene-xy))
               (py (cdr scene-xy)))
@@ -454,7 +464,7 @@ Unless NO-EDIT is non-nil, open text editing on the new node."
 (defun excali-mindmap--edge-handle-mouse-down (_event start)
   "Handle click (spawn child) or drag (connect arrow) on an edge handle.
 Return non-nil if START hit a quick-connect handle."
-  (when-let* ((source (excali--flowchart-selected-node))
+  (when-let* ((source (excali-mindmap--selected-node))
               (dir (excali-mindmap--edge-handle-at start)))
     (let ((last-xy start)
           (dragged nil)
@@ -493,7 +503,7 @@ Return non-nil if START hit a quick-connect handle."
 (defun excali-mindmap-backtab-dwim ()
   "Toggle subtree fold on a branch node, else convert type backward."
   (interactive)
-  (let ((node (excali--flowchart-selected-node)))
+  (let ((node (excali-mindmap--selected-node)))
     (if (and node (or (excali-mindmap--folded-count node)
                       (excali-mindmap--outgoing node)))
         (excali-mindmap-toggle-fold)
