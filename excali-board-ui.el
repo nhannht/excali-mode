@@ -650,8 +650,38 @@ Shows at most MAX-LINES (default 5) truncated to MAX-COLS (default 40)."
       (excali--commit)
       (excali--render))))
 
+(defvar emms-player-vlc-parameters)
+(declare-function emms-play-file "emms-source-file")
+
+(defun excali-board--open-media-with-vlc (file time)
+  "Open media FILE at TIME seconds through EMMS (preferred) or VLC directly."
+  (let ((has-time (and (integerp time) (> time 0))))
+    (cond
+     ((fboundp 'emms-play-file)
+      (let ((emms-player-vlc-parameters
+             (if has-time
+                 (append (and (boundp 'emms-player-vlc-parameters)
+                              emms-player-vlc-parameters)
+                         (list (format "--start-time=%d" time)))
+               (and (boundp 'emms-player-vlc-parameters)
+                    emms-player-vlc-parameters))))
+        (emms-play-file file)))
+     (t
+      (let ((vlc (executable-find "vlc")))
+        (unless vlc
+          (user-error "VLC executable not found on PATH"))
+        (apply #'start-process "excali-vlc" nil vlc
+               (if has-time
+                   (list (format "--start-time=%d" time) file)
+                 (list file))))))
+    (if has-time
+        (message "Opening %s at %s in VLC"
+                 (file-name-nondirectory file)
+                 (excali-board--format-timestamp time))
+      (message "Opening %s in VLC" (file-name-nondirectory file)))))
+
 (defun excali-board-open-attachment ()
-  "Open the selected local attachment in Emacs or VLC (for media timestamps)."
+  "Open the selected local attachment in Emacs or VLC (via EMMS when loaded)."
   (interactive)
   (let* ((element (car excali--selection))
          (card (if (equal (excali--get element 'type) "text")
@@ -667,18 +697,7 @@ Shows at most MAX-LINES (default 5) truncated to MAX-COLS (default 40)."
                  (not (file-remote-p file)) (file-regular-p file))
       (user-error "Select one available local attachment"))
     (if (excali-board--media-playable-p file)
-        (let ((vlc (executable-find "vlc")))
-          (unless vlc
-            (user-error "VLC executable not found on PATH"))
-          (let ((args (if (and (integerp time) (> time 0))
-                          (list (format "--start-time=%d" time) file)
-                        (list file))))
-            (apply #'start-process "excali-vlc" nil vlc args))
-          (if (and (integerp time) (> time 0))
-              (message "Opening %s at %s in VLC"
-                       (file-name-nondirectory file)
-                       (excali-board--format-timestamp time))
-            (message "Opening %s in VLC" (file-name-nondirectory file))))
+        (excali-board--open-media-with-vlc file time)
       (let ((enable-local-eval nil) (enable-local-variables :safe))
         (find-file-other-window file)
         (cond
