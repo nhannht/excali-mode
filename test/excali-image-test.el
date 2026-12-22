@@ -432,4 +432,68 @@ The image is drawn and encoded by the module."
                    (vector "frame-id" (excali--get frame 'id) "grouped" t)))
     (should (equal (excali--native-media-extras (excali--make-element "rectangle" 0 0)) []))))
 
+(ert-deftest excali-image-test-paste-clipboard-image ()
+  "`excali-paste' inserts raw image bytes from the OS clipboard."
+  (excali-image-test--with-scene
+    (let* ((bytes (excali-image-test--png excali-image-test--strip 2))
+           (expected-id (secure-hash 'sha1 bytes)))
+      (cl-letf (((symbol-function 'excali--clipboard-image-data)
+                 (lambda () (cons "image/png" bytes)))
+                ((symbol-function 'excali--mouse-scene-xy)
+                 (lambda () '(100.0 . 80.0)))
+                ((symbol-function 'excali--render) #'ignore))
+        (excali-paste)
+        (should (= (length excali--elements) 1))
+        (let ((el (car excali--elements)))
+          (should (equal (excali--get el 'type) "image"))
+          (should (equal (excali--get el 'fileId) expected-id))
+          (should (equal (alist-get 'mimeType (excali--image-file-entry expected-id))
+                         "image/png"))
+          (should (equal excali--selection (list el))))))))
+
+(ert-deftest excali-image-test-paste-falls-back-to-text ()
+  "`excali-paste' falls back to text when the OS clipboard has no image."
+  (excali-image-test--with-scene
+    (let ((kill-ring '("hello clipboard")))
+      (cl-letf (((symbol-function 'excali--clipboard-image-data)
+                 (lambda () nil))
+                ((symbol-function 'excali--mouse-scene-xy)
+                 (lambda () '(50.0 . 60.0)))
+                ((symbol-function 'excali--render) #'ignore))
+        (excali-paste)
+        (should (= (length excali--elements) 1))
+        (should (equal (excali--get (car excali--elements) 'type) "text"))
+        (should (equal (excali--get (car excali--elements) 'text) "hello clipboard"))))))
+
+(ert-deftest excali-image-test-dnd-image ()
+  "`excali--dnd-open-file' inserts dropped image files and returns `copy'."
+  (let ((file (make-temp-file "excali-dnd-" nil ".png"))
+        (bytes (excali-image-test--png excali-image-test--strip 2)))
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (set-buffer-multibyte nil)
+            (insert bytes))
+          (excali-image-test--with-scene
+            (cl-letf (((symbol-function 'excali--mouse-scene-xy)
+                       (lambda () '(120.0 . 90.0)))
+                      ((symbol-function 'excali--render) #'ignore))
+              (should (eq (excali--dnd-open-file (concat "file://" file) 'copy) 'copy))
+              (should (= (length excali--elements) 1))
+              (let ((el (car excali--elements)))
+                (should (equal (excali--get el 'type) "image"))
+                (should (equal (excali--get el 'fileId) (secure-hash 'sha1 bytes)))))))
+      (when (file-exists-p file) (delete-file file)))))
+
+(ert-deftest excali-image-test-dnd-ignores-non-image ()
+  "`excali--dnd-open-file' returns nil for non-image files on plain `excali-mode'."
+  (let ((file (make-temp-file "excali-dnd-" nil ".txt")))
+    (unwind-protect
+        (progn
+          (with-temp-file file (insert "plain text"))
+          (excali-image-test--with-scene
+            (should-not (excali--dnd-open-file (concat "file://" file) 'copy))
+            (should-not excali--elements)))
+      (when (file-exists-p file) (delete-file file)))))
+
 ;;; excali-image-test.el ends here

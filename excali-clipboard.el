@@ -169,33 +169,79 @@
     (excali--deselect)
     (excali--render)))
 
+(defconst excali--clipboard-image-mimes
+  '("image/png" "image/jpeg" "image/webp" "image/gif" "image/bmp" "image/svg+xml")
+  "Image MIME types accepted when pasting directly from the OS clipboard.")
+
+(defun excali--clipboard-call-bytes (program &rest args)
+  "Run PROGRAM with ARGS and return stdout as a unibyte string, or nil."
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (let ((coding-system-for-read 'no-conversion)
+          (coding-system-for-write 'no-conversion))
+      (when (and (zerop (apply #'call-process program nil t nil args))
+                 (> (buffer-size) 0))
+        (buffer-string)))))
+
+(defun excali--clipboard-call-lines (program &rest args)
+  "Run PROGRAM with ARGS and return stdout lines, or nil."
+  (with-temp-buffer
+    (when (zerop (apply #'call-process program nil t nil args))
+      (split-string (buffer-string) "\r?\n" t))))
+
+(defun excali--clipboard-image-data ()
+  "Return (MIME . BYTES) for an image in the OS clipboard, or nil.
+Supports Wayland (`wl-paste'), X11 (`xclip'), and macOS (`pngpaste')."
+  (cond
+   ((and (getenv "WAYLAND_DISPLAY") (executable-find "wl-paste"))
+    (when-let* ((types (excali--clipboard-call-lines "wl-paste" "--list-types"))
+                (mime (seq-find (lambda (m) (member m types))
+                                excali--clipboard-image-mimes))
+                (bytes (excali--clipboard-call-bytes
+                        "wl-paste" "--no-newline" "--type" mime)))
+      (cons mime bytes)))
+   ((and (getenv "DISPLAY") (executable-find "xclip"))
+    (when-let* ((types (excali--clipboard-call-lines
+                        "xclip" "-selection" "clipboard" "-t" "TARGETS" "-o"))
+                (mime (seq-find (lambda (m) (member m types))
+                                excali--clipboard-image-mimes))
+                (bytes (excali--clipboard-call-bytes
+                        "xclip" "-selection" "clipboard" "-t" mime "-o")))
+      (cons mime bytes)))
+   ((and (eq system-type 'darwin) (executable-find "pngpaste"))
+    (when-let* ((bytes (excali--clipboard-call-bytes "pngpaste" "-")))
+      (cons "image/png" bytes)))))
+
 (defun excali-paste ()
-  "Paste clipboard elements, or clipboard text as a text element.
+  "Paste clipboard image, Excalidraw elements, or text as a text element.
 The pasted content is centered on the mouse, or on the view when the
 mouse is not over the canvas."
   (interactive)
-  (let* ((text (current-kill 0 t))
-         ;; Clipboard data may come from any Excalidraw version.
-         (parsed (excali--restore-elements (excali--parse-clipboard text)
-                                          :existing excali--elements
-                                          :delete-invisible t))
-         (target (or (excali--mouse-scene-xy) (excali--view-center))))
-    (cond
-     (parsed
-      ;; Images bring their data along.
-      (when-let* ((files (excali--parse-clipboard-files text)))
-        (excali--image-add-files files))
-      (let* ((clones (excali--clone-elements parsed))
-             (bounds (excali--elements-bounds clones))
-             (dx (- (car target) (/ (+ (nth 0 bounds) (nth 2 bounds)) 2.0)))
-             (dy (- (cdr target) (/ (+ (nth 1 bounds) (nth 3 bounds)) 2.0))))
-        (dolist (e clones) (excali--translate e dx dy))
-        (excali--insert-elements clones)))
-     ((and (stringp text) (not (string-empty-p text)))
-      (let ((element (excali--apply-current-style
-                      (excali--make-text-element (car target) (cdr target) text))))
-        (excali--insert-elements (list element))))
-     (t (message "Clipboard is empty")))
+  (let* ((target (or (excali--mouse-scene-xy) (excali--view-center)))
+         (image (excali--clipboard-image-data)))
+    (if image
+        (excali--insert-image-bytes (cdr image) (car image) target "clipboard")
+      (let* ((text (current-kill 0 t))
+             ;; Clipboard data may come from any Excalidraw version.
+             (parsed (excali--restore-elements (excali--parse-clipboard text)
+                                              :existing excali--elements
+                                              :delete-invisible t)))
+        (cond
+         (parsed
+          ;; Images bring their data along.
+          (when-let* ((files (excali--parse-clipboard-files text)))
+            (excali--image-add-files files))
+          (let* ((clones (excali--clone-elements parsed))
+                 (bounds (excali--elements-bounds clones))
+                 (dx (- (car target) (/ (+ (nth 0 bounds) (nth 2 bounds)) 2.0)))
+                 (dy (- (cdr target) (/ (+ (nth 1 bounds) (nth 3 bounds)) 2.0))))
+            (dolist (e clones) (excali--translate e dx dy))
+            (excali--insert-elements clones)))
+         ((and (stringp text) (not (string-empty-p text)))
+          (let ((element (excali--apply-current-style
+                          (excali--make-text-element (car target) (cdr target) text))))
+            (excali--insert-elements (list element))))
+         (t (message "Clipboard is empty")))))
     (excali--render)))
 
 (defun excali-duplicate ()

@@ -239,6 +239,9 @@ or deselect."
                           (area (excali--edge-area (event-start event))))
                 (vector area))))
 
+(require 'dnd)
+(declare-function excali--dnd-open-file "excali-image" (uri action))
+
 (define-derived-mode excali-mode special-mode "Excali"
   "Major mode for editing Excalidraw scenes on a Canvas image."
   (setq-local cursor-type nil
@@ -246,6 +249,8 @@ or deselect."
               ;; scene; see `excali-mouse-move'.
               track-mouse t
               truncate-lines t
+              dnd-protocol-alist
+              (cons '("^file:" . excali--dnd-open-file) dnd-protocol-alist)
               ;; The whole view sits at one buffer position.  When the
               ;; window shrinks below it, no window start shows that
               ;; line in full, and redisplay would retry forever before

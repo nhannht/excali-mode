@@ -279,22 +279,19 @@ stroke style, roughness and opacity; sharp corners)."
       (excali--put element (car field) (cdr field)))
     element))
 
-(defun excali-insert-image (file)
-  "Insert image FILE at the centre of the view and select it.
-The file is stored in the scene's files map as a data URL, as upstream
-does; its id is the file's SHA-1."
-  (interactive "fInsert image: ")
+(defun excali--insert-image-bytes (bytes mime &optional center label)
+  "Insert unibyte image BYTES of type MIME at CENTER and select it.
+CENTER defaults to the centre of the view; LABEL names the source in
+error messages.  Returns the created image element."
   (require 'excali-clipboard)
-  (let* ((file (expand-file-name file))
-         (bytes (excali--read-image-file file))
-         (mime (excali--image-file-mime file bytes)))
+  (let ((source (or label "image")))
     (unless (member mime (mapcar #'cdr excali-image-mime-types))
-      (user-error "Unsupported image type: %s" file))
+      (user-error "Unsupported image type: %s" source))
     (let* ((file-id (secure-hash 'sha1 bytes))
            (url (excali--image-data-url mime bytes))
            (info (excali-native-image-register file-id url)))
       (unless info
-        (user-error "Cannot decode image %s" file))
+        (user-error "Cannot decode image %s" source))
       ;; Downscale big raster images (upstream `resizeImageFile'); this
       ;; re-encodes them as PNG.
       (when (and excali-image-max-size
@@ -322,10 +319,51 @@ does; its id is the file's SHA-1."
                                           (cons 'created now)
                                           (cons 'lastRetrieved now))))))))
       (let ((element (excali--make-image-element
-                      file-id (aref info 0) (aref info 1) (excali--view-center))))
+                      file-id (aref info 0) (aref info 1)
+                      (or center (excali--view-center)))))
         (excali--insert-elements (list element))
         (when (fboundp 'excali--render) (excali--render))
         element))))
+
+(defun excali-insert-image (file &optional center)
+  "Insert image FILE at CENTER (or the centre of the view) and select it.
+The file is stored in the scene's files map as a data URL, as upstream
+does; its id is the file's SHA-1."
+  (interactive "fInsert image: ")
+  (let* ((file (expand-file-name file))
+         (bytes (excali--read-image-file file))
+         (mime (excali--image-file-mime file bytes)))
+    (excali--insert-image-bytes bytes mime (or center (excali--view-center)) file)))
+
+(declare-function dnd-get-local-file-name "dnd" (uri &optional must-exist))
+(declare-function excali--mouse-scene-xy "excali-select")
+(declare-function excali-board-insert-attachment "excali-board-ui" (file))
+
+(defun excali--dnd-open-file (uri _action)
+  "Handle a dragged-and-dropped `file:' URI on an Excali canvas.
+Supported images are inserted at the mouse position (or view center).
+On `excali-board-mode', other local files become board attachments.
+Returns nil for unhandled files so Emacs falls back to default DnD."
+  (require 'dnd)
+  (when-let* ((file (dnd-get-local-file-name uri t))
+              ((file-regular-p file)))
+    (let* ((head (with-temp-buffer
+                   (set-buffer-multibyte nil)
+                   (insert-file-contents-literally file nil 0 512)
+                   (buffer-string)))
+           (mime (excali--image-file-mime file head)))
+      (cond
+       ((member mime (mapcar #'cdr excali-image-mime-types))
+        (let ((target (or (excali--mouse-scene-xy) (excali--view-center)))
+              (bytes (excali--read-image-file file)))
+          (excali--insert-image-bytes bytes mime target file))
+        'copy)
+       ((and (derived-mode-p 'excali-board-mode)
+             (not (string-match-p "\\.excalidraw\\'" file))
+             (fboundp 'excali-board-insert-attachment))
+        (excali-board-insert-attachment file)
+        'link)
+       (t nil)))))
 
 (provide 'excali-image)
 ;;; excali-image.el ends here
